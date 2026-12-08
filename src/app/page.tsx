@@ -28,7 +28,7 @@ const HOME_FAQS = [
   {
     question: "Como posso doar e apoiar os projetos da Amor em Ação?",
     answer:
-      "Você pode realizar doações seguras e diretas pelo nosso site com cartão de crédito via Stripe Checkout (doações únicas ou mensais recorrentes) ou via PIX institucional. Cada recurso é aplicado com transparência pública e prestação de contas.",
+      "Você pode realizar doações seguras e diretas pelo nosso site via Stripe Checkout, com PIX, boleto, cartão de crédito, Apple Pay, Google Pay ou Link (doações únicas ou mensais recorrentes no cartão e nas carteiras digitais). Cada recurso é aplicado com transparência pública e prestação de contas.",
   },
   {
     question: "Como funciona o voluntariado na instituição?",
