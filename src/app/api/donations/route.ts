@@ -50,8 +50,11 @@ export async function POST(request: NextRequest) {
       const session = await stripe.checkout.sessions.retrieve(
         String(body.stripeSessionId).trim()
       );
+      // Boleto sessions complete as soon as the voucher is issued, before the
+      // payment clears, so only payment_status tells whether it was paid.
       const isPaid =
-        session.payment_status === "paid" || session.status === "complete";
+        session.payment_status === "paid" ||
+        session.payment_status === "no_payment_required";
       const updated = await updateDonationBySessionOrId({
         stripeSessionId: session.id,
         status: isPaid ? "paid" : "pending",

@@ -51,11 +51,10 @@ export async function POST(request: NextRequest) {
 
     const unitAmountCents = Math.round(rawAmount * 100);
 
-    // One-time donations accept Pix and card; recurring donations are card-only
-    // because one-off Pix cannot back a Stripe subscription.
-    const paymentMethodTypes: Stripe.Checkout.SessionCreateParams.PaymentMethodType[] =
-      frequency === "payment" ? ["card", "pix"] : ["card"];
-
+    // payment_method_types is intentionally omitted: Checkout then uses dynamic
+    // payment methods, showing whatever is enabled in the Stripe Dashboard
+    // (cards, Apple Pay, Google Pay, Link, Boleto, Pix) and filtering out the
+    // ones that do not fit the mode, currency or amount (e.g. Pix on subscriptions).
     const baseParams: Stripe.Checkout.SessionCreateParams = {
       mode: frequency,
       locale: "pt-BR",
@@ -93,33 +92,35 @@ export async function POST(request: NextRequest) {
       cancel_url: `${origin}/doacao/cancelada`,
     };
 
-    const createSession = (
-      methods: Stripe.Checkout.SessionCreateParams.PaymentMethodType[]
-    ) =>
-      stripe.checkout.sessions.create({
-        ...baseParams,
-        payment_method_types: methods,
-        ...(methods.includes("pix")
-          ? { payment_method_options: { pix: { expires_after_seconds: 3600 } } }
-          : {}),
-      });
+    // One-time donations: Pix QR code valid for 1 hour, Boleto due in 3 days.
+    // Subscriptions keep Stripe's defaults (Pix is not offered there).
+    const oneTimeOptions: Stripe.Checkout.SessionCreateParams.PaymentMethodOptions =
+      {
+        pix: { expires_after_seconds: 3600 },
+        boleto: { expires_after_days: 3 },
+      };
 
     let session: Stripe.Checkout.Session;
     try {
-      session = await createSession(paymentMethodTypes);
+      session = await stripe.checkout.sessions.create({
+        ...baseParams,
+        ...(frequency === "payment"
+          ? { payment_method_options: oneTimeOptions }
+          : {}),
+      });
     } catch (err) {
-      // Keep card donations working if Pix is not yet activated in the Stripe Dashboard.
-      const pixRejected =
-        paymentMethodTypes.includes("pix") &&
+      // Keep the checkout working if Stripe refuses the options of a method
+      // that was later disabled in the Dashboard.
+      const optionsRejected =
+        frequency === "payment" &&
         err instanceof Stripe.errors.StripeInvalidRequestError &&
-        (err.param?.startsWith("payment_method") ||
-          /pix/i.test(err.message));
-      if (!pixRejected) throw err;
+        Boolean(err.param?.startsWith("payment_method_options"));
+      if (!optionsRejected) throw err;
       console.warn(
-        "[Stripe Checkout] Pix rejected by Stripe, falling back to card only:",
+        "[Stripe Checkout] Payment method options rejected, retrying without them:",
         err.message
       );
-      session = await createSession(["card"]);
+      session = await stripe.checkout.sessions.create(baseParams);
     }
 
     // Record donation directly in Supabase (no webhooks required)
