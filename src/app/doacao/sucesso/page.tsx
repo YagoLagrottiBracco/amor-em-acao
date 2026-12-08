@@ -22,6 +22,7 @@ export default async function DoacaoSucessoPage({
   const { session_id: sessionId } = await searchParams;
   let verifiedAmount: string | null = null;
   let isSubscription = false;
+  let isAwaitingPayment = false;
 
   if (sessionId) {
     const secretKey = process.env.STRIPE_SECRET_KEY;
@@ -31,11 +32,12 @@ export default async function DoacaoSucessoPage({
         const session = await stripe.checkout.sessions.retrieve(sessionId, {
           expand: ["payment_intent.payment_method"],
         });
-        // A completed session can still be unpaid for async methods (e.g. Pix),
-        // so rely on payment_status only.
+        // A completed session can still be unpaid for async methods (Pix,
+        // Boleto), so rely on payment_status only.
         const isPaid =
           session.payment_status === "paid" ||
           session.payment_status === "no_payment_required";
+        isAwaitingPayment = !isPaid;
 
         const paymentIntent =
           typeof session.payment_intent === "object"
@@ -86,10 +88,20 @@ export default async function DoacaoSucessoPage({
   return (
     <section className="max-w-2xl mx-auto px-4 sm:px-6 py-20 text-center">
       <div className="soft-card p-8 md:p-12">
-        <span className="w-16 h-16 rounded-full bg-green-100 text-green-700 grid place-items-center text-3xl mx-auto shadow-inner">
-          <i className="fa-solid fa-check" />
-        </span>
-        <p className="section-kicker mt-5">Contribuição recebida</p>
+        {isAwaitingPayment ? (
+          <span className="w-16 h-16 rounded-full bg-amber-100 text-amber-700 grid place-items-center text-3xl mx-auto shadow-inner">
+            <i className="fa-solid fa-hourglass-half" />
+          </span>
+        ) : (
+          <span className="w-16 h-16 rounded-full bg-green-100 text-green-700 grid place-items-center text-3xl mx-auto shadow-inner">
+            <i className="fa-solid fa-check" />
+          </span>
+        )}
+        <p className="section-kicker mt-5">
+          {isAwaitingPayment
+            ? "Aguardando pagamento"
+            : "Contribuição recebida"}
+        </p>
         <h1 className="display text-3xl md:text-4xl font-extrabold mt-2">
           {isSubscription
             ? "Você agora é um Doador Mensal!"
@@ -97,17 +109,32 @@ export default async function DoacaoSucessoPage({
         </h1>
 
         {verifiedAmount && (
-          <p className="mt-3 inline-block rounded-full bg-emerald-50 border border-emerald-200 px-4 py-1 text-sm font-extrabold text-emerald-800">
-            Doação verificada: {verifiedAmount} {isSubscription ? "/mês" : ""}
+          <p
+            className={`mt-3 inline-block rounded-full px-4 py-1 text-sm font-extrabold border ${
+              isAwaitingPayment
+                ? "bg-amber-50 border-amber-200 text-amber-800"
+                : "bg-emerald-50 border-emerald-200 text-emerald-800"
+            }`}
+          >
+            {isAwaitingPayment ? "Doação registrada" : "Doação verificada"}:{" "}
+            {verifiedAmount} {isSubscription ? "/mês" : ""}
           </p>
         )}
 
-        <p className="text-stone-600 leading-relaxed mt-4">
-          Sua doação via Stripe foi processada com segurança e registrada em
-          nosso painel de transparência. Cada gesto de solidariedade fortalece
-          as ações de acolhimento, alimentação e cuidado comunitário da
-          Associação Humanitária Amor em Ação.
-        </p>
+        {isAwaitingPayment ? (
+          <p className="text-stone-600 leading-relaxed mt-4">
+            Sua doação foi registrada e será confirmada assim que o pagamento
+            for compensado. Pagamentos via boleto levam até 3 dias úteis para
+            serem confirmados pelo banco. Obrigado pelo seu apoio!
+          </p>
+        ) : (
+          <p className="text-stone-600 leading-relaxed mt-4">
+            Sua doação via Stripe foi processada com segurança e registrada em
+            nosso painel de transparência. Cada gesto de solidariedade fortalece
+            as ações de acolhimento, alimentação e cuidado comunitário da
+            Associação Humanitária Amor em Ação.
+          </p>
+        )}
 
         {isSubscription && (
           <div className="mt-6 p-5 bg-orange-50/80 border border-orange-200 rounded-2xl text-left">
