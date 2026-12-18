@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import Link from "next/link";
 import { PROJECT_IMAGES } from "@/lib/blog-types";
 import { ActionBlockRenderer } from "@/components/actions/ActionBlockRenderer";
@@ -8,11 +8,250 @@ import type {
   ActionMission,
   ActionPageBlock,
   ActionBlockType,
+  HeroBlockData,
   GalleryItemData,
   CardItemData,
   StatItemData,
   ContactLinkData,
 } from "@/lib/action-types";
+
+const UPLOAD_MAX_DIMENSION = 1920;
+const UPLOAD_KEEP_ORIGINAL_BYTES = 1.5 * 1024 * 1024;
+const UPLOAD_ACCEPTED_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/avif",
+];
+
+function newItemId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 6)}`;
+}
+
+function replaceAt<T>(items: T[], index: number, patch: Partial<T>): T[] {
+  return items.map((item, i) => (i === index ? { ...item, ...patch } : item));
+}
+
+function removeAt<T>(items: T[], index: number): T[] {
+  return items.filter((_, i) => i !== index);
+}
+
+function createHeroBlock(
+  kicker = "Ação Comunitária",
+  title = "Nome da Nova Missão",
+  subtitle = "Descreva brevemente o propósito e impacto desta missão comunitária."
+): HeroBlockData {
+  return {
+    id: newItemId("hero"),
+    type: "hero",
+    kicker,
+    title,
+    subtitle,
+    primaryButtonText: "Quero apoiar",
+    primaryButtonLink: "#doar",
+    secondaryButtonText: "Ser voluntário",
+    secondaryButtonLink: "/voluntariado",
+  };
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality: number
+): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+}
+
+/**
+ * Downscales large photos (e.g. straight from a phone camera) in the browser
+ * so uploads stay small and below the serverless request body limit.
+ */
+async function prepareImageForUpload(file: File): Promise<Blob> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error(
+      "Não foi possível ler esta imagem. Use uma foto JPG, PNG ou WebP."
+    );
+  }
+
+  const { width, height } = bitmap;
+  const fitsAsIs =
+    UPLOAD_ACCEPTED_TYPES.includes(file.type) &&
+    file.size <= UPLOAD_KEEP_ORIGINAL_BYTES &&
+    Math.max(width, height) <= UPLOAD_MAX_DIMENSION;
+  if (fitsAsIs) {
+    bitmap.close();
+    return file;
+  }
+
+  const scale = Math.min(1, UPLOAD_MAX_DIMENSION / Math.max(width, height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const context = canvas.getContext("2d");
+  if (!context) {
+    bitmap.close();
+    throw new Error("Seu navegador não conseguiu preparar a imagem.");
+  }
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+
+  const webp = await canvasToBlob(canvas, "image/webp", 0.85);
+  if (webp && webp.type === "image/webp") return webp;
+  const jpeg = await canvasToBlob(canvas, "image/jpeg", 0.85);
+  if (!jpeg) {
+    throw new Error("Seu navegador não conseguiu preparar a imagem.");
+  }
+  return jpeg;
+}
+
+async function uploadMissionImage(file: File): Promise<string> {
+  const prepared = await prepareImageForUpload(file);
+  const extension = prepared.type.split("/")[1] || "jpg";
+  const form = new FormData();
+  form.append("file", prepared, `mission-image.${extension}`);
+  const res = await fetch("/api/actions/upload", { method: "POST", body: form });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.url) {
+    throw new Error(data.error || "Não foi possível enviar a imagem.");
+  }
+  return data.url as string;
+}
+
+/**
+ * Image picker shared by the cover and every block: upload from the computer,
+ * pick from the official photo library or paste an external URL.
+ */
+function ImageField({
+  label,
+  value,
+  onChange,
+  alt,
+  onAltChange,
+}: {
+  label?: string;
+  value: string;
+  onChange: (url: string) => void;
+  alt?: string;
+  onAltChange?: (alt: string) => void;
+}) {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const isInline = value.startsWith("data:");
+
+  async function handleFile(file: File) {
+    setUploading(true);
+    setError("");
+    try {
+      const url = await uploadMissionImage(file);
+      onChange(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Falha ao enviar a imagem.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      {label && (
+        <span className="block text-xs font-bold text-stone-700">{label}</span>
+      )}
+      <div className="flex gap-3 items-start">
+        <div className="w-24 h-16 rounded-lg overflow-hidden bg-stone-100 border border-stone-200 shrink-0 grid place-items-center">
+          {value ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={value} alt="" className="w-full h-full object-cover" />
+          ) : (
+            <i className="fa-regular fa-image text-stone-400" />
+          )}
+        </div>
+        <div className="flex-grow min-w-0 space-y-2">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInput.current?.click()}
+              className="px-3 py-1.5 rounded-lg bg-orange-100 text-orange-900 text-xs font-extrabold hover:bg-orange-200 transition cursor-pointer disabled:opacity-60"
+            >
+              {uploading ? (
+                <>
+                  <i className="fa-solid fa-circle-notch fa-spin mr-1.5" />
+                  Enviando...
+                </>
+              ) : (
+                <>
+                  <i className="fa-solid fa-upload mr-1.5" />
+                  Enviar do computador
+                </>
+              )}
+            </button>
+            <select
+              value=""
+              onChange={(e) => {
+                const picked = PROJECT_IMAGES.find(
+                  (img) => img.url === e.target.value
+                );
+                if (!picked) return;
+                onChange(picked.url);
+                if (onAltChange && !alt?.trim()) onAltChange(picked.defaultAlt);
+              }}
+              className="rounded-lg border border-stone-300 bg-white px-2 py-1.5 text-xs font-bold text-stone-700 max-w-full"
+            >
+              <option value="">Escolher do acervo...</option>
+              {PROJECT_IMAGES.map((img) => (
+                <option key={img.url} value={img.url}>
+                  {img.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <input
+            type="text"
+            value={isInline ? "" : value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={
+              isInline
+                ? "Imagem enviada do computador (salva junto com a página)"
+                : "...ou cole o link de uma imagem (https://...)"
+            }
+            className="w-full rounded-lg border border-stone-300 p-1.5 text-xs font-mono"
+          />
+        </div>
+      </div>
+      {onAltChange && (
+        <input
+          type="text"
+          value={alt || ""}
+          onChange={(e) => onAltChange(e.target.value)}
+          placeholder="Descrição da foto (texto alternativo para acessibilidade)"
+          className="w-full rounded-lg border border-stone-300 p-1.5 text-xs"
+        />
+      )}
+      {error && (
+        <p role="alert" className="text-xs font-bold text-red-600">
+          {error}
+        </p>
+      )}
+      <input
+        ref={fileInput}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/avif"
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void handleFile(file);
+        }}
+      />
+    </div>
+  );
+}
 
 function slugify(text: string): string {
   return text
@@ -64,7 +303,9 @@ export function ActionMissionBuilder({
   const [featuredInNav, setFeaturedInNav] = useState(true);
   const [seoTitle, setSeoTitle] = useState("");
   const [seoDescription, setSeoDescription] = useState("");
-  const [blocks, setBlocks] = useState<ActionPageBlock[]>([]);
+  const [blocks, setBlocks] = useState<ActionPageBlock[]>(() => [
+    createHeroBlock(),
+  ]);
 
   const [expandedBlockId, setExpandedBlockId] = useState<string | null>(null);
   const [activeView, setActiveView] = useState<"builder" | "preview">("builder");
@@ -88,18 +329,7 @@ export function ActionMissionBuilder({
     setFeaturedInNav(true);
     setSeoTitle("");
     setSeoDescription("");
-    setBlocks([
-      {
-        id: `hero-${Date.now()}`,
-        type: "hero",
-        kicker: "Ação Comunitária",
-        title: "Nome da Nova Missão",
-        subtitle:
-          "Descreva brevemente o propósito e impacto desta missão comunitária.",
-        primaryButtonText: "Quero apoiar",
-        primaryButtonLink: "/voluntariado",
-      },
-    ]);
+    setBlocks([createHeroBlock()]);
     setExpandedBlockId(null);
     setActiveView("builder");
     setFeedback(null);
@@ -126,23 +356,21 @@ export function ActionMissionBuilder({
   }
 
   function handleAddBlock(type: ActionBlockType) {
-    const id = `${type}-${Date.now().toString(36)}-${Math.random()
-      .toString(36)
-      .slice(2, 6)}`;
+    const id = newItemId(type);
     let newBlock: ActionPageBlock;
 
     switch (type) {
-      case "hero":
-        newBlock = {
-          id,
-          type: "hero",
-          kicker: kicker || "Ação Comunitária",
-          title: title || "Título da Ação",
-          subtitle: description || "Subtítulo da ação comunitária",
-          primaryButtonText: "Quero apoiar",
-          primaryButtonLink: "/voluntariado",
-        };
-        break;
+      case "hero": {
+        // The hero is the page opening, so it always goes to the top.
+        const hero = createHeroBlock(
+          kicker || "Ação Comunitária",
+          title || "Título da Ação",
+          description || "Subtítulo da ação comunitária"
+        );
+        setBlocks((prev) => [hero, ...prev]);
+        setExpandedBlockId(hero.id);
+        return;
+      }
       case "image_text":
         newBlock = {
           id,
@@ -408,6 +636,8 @@ export function ActionMissionBuilder({
     }
   }
 
+  const hasHero = blocks.some((b) => b.type === "hero");
+
   const filteredActions = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     if (!q) return actions;
@@ -541,7 +771,7 @@ export function ActionMissionBuilder({
         /* Visão do Construtor */
         <div className="grid lg:grid-cols-[1fr_22rem] gap-8 items-start">
           {/* Coluna Esquerda: Blocos Modulares (O "Elementor" Simples) */}
-          <div className="space-y-6">
+          <div className="space-y-6 min-w-0">
             {/* Bloco 1: Metadados da Missão */}
             <div className="soft-card p-6 sm:p-8 space-y-5">
               <div>
@@ -657,7 +887,7 @@ export function ActionMissionBuilder({
               {/* Imagem de Capa */}
               <div>
                 <label className="block text-xs font-extrabold uppercase tracking-wider text-stone-700 mb-1.5">
-                  Imagem de Capa (Galeria do Projeto ou URL)
+                  Imagem de Capa (Card, Menu e Compartilhamento)
                 </label>
                 <div className="flex gap-2 mb-3 overflow-x-auto pb-2">
                   {PROJECT_IMAGES.map((img) => (
@@ -682,12 +912,11 @@ export function ActionMissionBuilder({
                     </button>
                   ))}
                 </div>
-                <input
-                  type="text"
+                <ImageField
                   value={coverImage}
-                  onChange={(e) => setCoverImage(e.target.value)}
-                  placeholder="URL da imagem de capa..."
-                  className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2 text-xs font-mono text-stone-900 focus:border-orange-500 focus:outline-none"
+                  onChange={setCoverImage}
+                  alt={coverImageAlt}
+                  onAltChange={setCoverImageAlt}
                 />
               </div>
             </div>
@@ -706,6 +935,29 @@ export function ActionMissionBuilder({
                   </p>
                 </div>
               </div>
+
+              {blocks[0]?.type !== "hero" && (
+                <div
+                  role="alert"
+                  className="rounded-2xl bg-amber-50 border border-amber-200 p-4 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <p className="text-xs font-bold text-amber-900 leading-relaxed">
+                    <i className="fa-solid fa-triangle-exclamation text-amber-600 mr-1.5" />
+                    {hasHero
+                      ? "O bloco Hero Principal não está no topo. Use ▲ para subi-lo, já que ele é a abertura da página."
+                      : "Esta página não tem o bloco de abertura (Hero Principal), que mostra o título da missão no topo."}
+                  </p>
+                  {!hasHero && (
+                    <button
+                      type="button"
+                      onClick={() => handleAddBlock("hero")}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-extrabold hover:bg-amber-700 transition cursor-pointer"
+                    >
+                      + Adicionar Hero no topo
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Lista dos Blocos com Accordion */}
               <div className="space-y-4">
@@ -933,18 +1185,16 @@ export function ActionMissionBuilder({
                                   </select>
                                 </div>
                                 <div className="sm:col-span-2">
-                                  <label className="block text-xs font-bold text-stone-700 mb-1">
-                                    URL da Imagem
-                                  </label>
-                                  <input
-                                    type="text"
+                                  <ImageField
+                                    label="Imagem"
                                     value={block.image}
-                                    onChange={(e) =>
-                                      updateBlock(block.id, {
-                                        image: e.target.value,
-                                      })
+                                    onChange={(url) =>
+                                      updateBlock(block.id, { image: url })
                                     }
-                                    className="w-full rounded-xl border border-stone-300 p-2 text-xs font-mono"
+                                    alt={block.imageAlt}
+                                    onAltChange={(value) =>
+                                      updateBlock(block.id, { imageAlt: value })
+                                    }
                                   />
                                 </div>
                               </div>
@@ -994,6 +1244,102 @@ export function ActionMissionBuilder({
                                   }
                                   className="w-full rounded-xl border border-stone-300 p-2 text-xs leading-relaxed"
                                 />
+                              </div>
+
+                              <div>
+                                <div className="flex items-center justify-between mb-2">
+                                  <label className="text-xs font-bold text-stone-700">
+                                    Lista de destaques com ✓ (
+                                    {(block.bullets || []).length})
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updateBlock(block.id, {
+                                        bullets: [
+                                          ...(block.bullets || []),
+                                          "Novo destaque",
+                                        ],
+                                      })
+                                    }
+                                    className="text-xs font-extrabold text-orange-700 hover:text-orange-800"
+                                  >
+                                    + Adicionar Item
+                                  </button>
+                                </div>
+                                <div className="space-y-2">
+                                  {(block.bullets || []).map((bullet, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="flex items-center gap-2"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={bullet}
+                                        onChange={(e) =>
+                                          updateBlock(block.id, {
+                                            bullets: (block.bullets || []).map(
+                                              (item, i) =>
+                                                i === idx ? e.target.value : item
+                                            ),
+                                          })
+                                        }
+                                        className="flex-grow rounded-lg border border-stone-300 p-1.5 text-xs"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateBlock(block.id, {
+                                            bullets: removeAt(
+                                              block.bullets || [],
+                                              idx
+                                            ),
+                                          })
+                                        }
+                                        className="text-xs text-red-600 font-bold hover:underline"
+                                      >
+                                        Remover
+                                      </button>
+                                    </div>
+                                  ))}
+                                  {(block.bullets || []).length === 0 && (
+                                    <p className="text-[11px] text-stone-500">
+                                      Sem lista. Clique em &quot;+ Adicionar
+                                      Item&quot; para criar uma.
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="block text-xs font-bold text-stone-700 mb-1">
+                                  Botão (Texto e Link) — deixe o texto vazio
+                                  para não exibir
+                                </label>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <input
+                                    type="text"
+                                    placeholder="Texto"
+                                    value={block.buttonText || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        buttonText: e.target.value,
+                                      })
+                                    }
+                                    className="rounded-xl border border-stone-300 p-2 text-xs"
+                                  />
+                                  <input
+                                    type="text"
+                                    placeholder="Link (/voluntariado)"
+                                    value={block.buttonLink || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        buttonLink: e.target.value,
+                                      })
+                                    }
+                                    className="rounded-xl border border-stone-300 p-2 text-xs"
+                                  />
+                                </div>
                               </div>
                             </div>
                           )}
@@ -1055,7 +1401,22 @@ export function ActionMissionBuilder({
                           {block.type === "gallery" && (
                             <div className="space-y-4">
                               <div className="grid sm:grid-cols-3 gap-4">
-                                <div className="sm:col-span-2">
+                                <div>
+                                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                                    Kicker
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={block.kicker || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        kicker: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                                  />
+                                </div>
+                                <div>
                                   <label className="block text-xs font-bold text-stone-700 mb-1">
                                     Título da Galeria
                                   </label>
@@ -1092,6 +1453,21 @@ export function ActionMissionBuilder({
                                   </select>
                                 </div>
                               </div>
+                              <div>
+                                <label className="block text-xs font-bold text-stone-700 mb-1">
+                                  Descrição da Galeria
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={block.description || ""}
+                                  onChange={(e) =>
+                                    updateBlock(block.id, {
+                                      description: e.target.value,
+                                    })
+                                  }
+                                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                                />
+                              </div>
 
                               <div>
                                 <div className="flex items-center justify-between mb-2">
@@ -1102,9 +1478,9 @@ export function ActionMissionBuilder({
                                     type="button"
                                     onClick={() => {
                                       const newItem: GalleryItemData = {
-                                        id: `gal-${Date.now()}`,
+                                        id: newItemId("gal"),
                                         image: PROJECT_IMAGES[0].url,
-                                        alt: "Nova fotografia",
+                                        alt: PROJECT_IMAGES[0].defaultAlt,
                                         title: "Título da foto",
                                         subtitle: "Legenda / data",
                                       };
@@ -1118,65 +1494,74 @@ export function ActionMissionBuilder({
                                   </button>
                                 </div>
 
-                                <div className="space-y-2">
+                                <div className="space-y-3">
                                   {block.items.map((item, idx) => (
                                     <div
                                       key={item.id}
-                                      className="p-3 bg-stone-50 rounded-xl border border-stone-200 grid sm:grid-cols-4 gap-2 items-center"
+                                      className="p-3 bg-stone-50 rounded-xl border border-stone-200 space-y-2"
                                     >
-                                      <input
-                                        type="text"
-                                        placeholder="URL da Imagem"
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-[11px] font-bold text-stone-500">
+                                          Foto #{idx + 1}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateBlock(block.id, {
+                                              items: removeAt(block.items, idx),
+                                            })
+                                          }
+                                          className="text-xs text-red-600 font-bold hover:underline"
+                                        >
+                                          Remover
+                                        </button>
+                                      </div>
+                                      <ImageField
                                         value={item.image}
-                                        onChange={(e) => {
-                                          const copy = [...block.items];
-                                          copy[idx].image = e.target.value;
+                                        onChange={(url) =>
                                           updateBlock(block.id, {
-                                            items: copy,
-                                          });
-                                        }}
-                                        className="rounded-lg border border-stone-300 p-1.5 text-xs font-mono"
+                                            items: replaceAt(block.items, idx, {
+                                              image: url,
+                                            }),
+                                          })
+                                        }
+                                        alt={item.alt}
+                                        onAltChange={(value) =>
+                                          updateBlock(block.id, {
+                                            items: replaceAt(block.items, idx, {
+                                              alt: value,
+                                            }),
+                                          })
+                                        }
                                       />
-                                      <input
-                                        type="text"
-                                        placeholder="Título da foto"
-                                        value={item.title}
-                                        onChange={(e) => {
-                                          const copy = [...block.items];
-                                          copy[idx].title = e.target.value;
-                                          updateBlock(block.id, {
-                                            items: copy,
-                                          });
-                                        }}
-                                        className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
-                                      />
-                                      <input
-                                        type="text"
-                                        placeholder="Legenda / Data"
-                                        value={item.subtitle || ""}
-                                        onChange={(e) => {
-                                          const copy = [...block.items];
-                                          copy[idx].subtitle = e.target.value;
-                                          updateBlock(block.id, {
-                                            items: copy,
-                                          });
-                                        }}
-                                        className="rounded-lg border border-stone-300 p-1.5 text-xs"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const copy = block.items.filter(
-                                            (_, i) => i !== idx
-                                          );
-                                          updateBlock(block.id, {
-                                            items: copy,
-                                          });
-                                        }}
-                                        className="text-xs text-red-600 font-bold hover:underline"
-                                      >
-                                        Remover
-                                      </button>
+                                      <div className="grid sm:grid-cols-2 gap-2">
+                                        <input
+                                          type="text"
+                                          placeholder="Título da foto"
+                                          value={item.title}
+                                          onChange={(e) =>
+                                            updateBlock(block.id, {
+                                              items: replaceAt(block.items, idx, {
+                                                title: e.target.value,
+                                              }),
+                                            })
+                                          }
+                                          className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
+                                        />
+                                        <input
+                                          type="text"
+                                          placeholder="Legenda / Data"
+                                          value={item.subtitle || ""}
+                                          onChange={(e) =>
+                                            updateBlock(block.id, {
+                                              items: replaceAt(block.items, idx, {
+                                                subtitle: e.target.value,
+                                              }),
+                                            })
+                                          }
+                                          className="rounded-lg border border-stone-300 p-1.5 text-xs"
+                                        />
+                                      </div>
                                     </div>
                                   ))}
                                 </div>
@@ -1187,7 +1572,22 @@ export function ActionMissionBuilder({
                           {/* CARDS COM ÍCONES */}
                           {block.type === "cards" && (
                             <div className="space-y-4">
-                              <div className="grid sm:grid-cols-2 gap-4">
+                              <div className="grid sm:grid-cols-3 gap-4">
+                                <div>
+                                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                                    Kicker
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={block.kicker || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        kicker: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                                  />
+                                </div>
                                 <div>
                                   <label className="block text-xs font-bold text-stone-700 mb-1">
                                     Título da Seção
@@ -1235,7 +1635,7 @@ export function ActionMissionBuilder({
                                     type="button"
                                     onClick={() => {
                                       const newCard: CardItemData = {
-                                        id: `c-${Date.now()}`,
+                                        id: newItemId("card"),
                                         icon: "fa-heart",
                                         title: "Novo Pilar",
                                         description:
@@ -1260,10 +1660,10 @@ export function ActionMissionBuilder({
                                       <select
                                         value={card.icon}
                                         onChange={(e) => {
-                                          const copy = [...block.items];
-                                          copy[idx].icon = e.target.value;
                                           updateBlock(block.id, {
-                                            items: copy,
+                                            items: replaceAt(block.items, idx, {
+                                              icon: e.target.value,
+                                            }),
                                           });
                                         }}
                                         className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
@@ -1279,10 +1679,10 @@ export function ActionMissionBuilder({
                                         placeholder="Título"
                                         value={card.title}
                                         onChange={(e) => {
-                                          const copy = [...block.items];
-                                          copy[idx].title = e.target.value;
                                           updateBlock(block.id, {
-                                            items: copy,
+                                            items: replaceAt(block.items, idx, {
+                                              title: e.target.value,
+                                            }),
                                           });
                                         }}
                                         className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
@@ -1292,11 +1692,10 @@ export function ActionMissionBuilder({
                                         placeholder="Descrição"
                                         value={card.description}
                                         onChange={(e) => {
-                                          const copy = [...block.items];
-                                          copy[idx].description =
-                                            e.target.value;
                                           updateBlock(block.id, {
-                                            items: copy,
+                                            items: replaceAt(block.items, idx, {
+                                              description: e.target.value,
+                                            }),
                                           });
                                         }}
                                         className="rounded-lg border border-stone-300 p-1.5 text-xs"
@@ -1304,11 +1703,8 @@ export function ActionMissionBuilder({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const copy = block.items.filter(
-                                            (_, i) => i !== idx
-                                          );
                                           updateBlock(block.id, {
-                                            items: copy,
+                                            items: removeAt(block.items, idx),
                                           });
                                         }}
                                         className="text-xs text-red-600 font-bold hover:underline"
@@ -1497,58 +1893,144 @@ export function ActionMissionBuilder({
                           )}
 
                           {block.type === "stats" && (
-                            <div className="space-y-3">
-                              <label className="block text-xs font-bold text-stone-700">
-                                Métricas Numéricas
-                              </label>
-                              <div className="space-y-2">
-                                {block.items.map((stat, idx) => (
-                                  <div
-                                    key={stat.id}
-                                    className="p-2.5 bg-stone-50 rounded-xl grid sm:grid-cols-3 gap-2 items-center"
+                            <div className="space-y-4">
+                              <div className="grid sm:grid-cols-2 gap-4">
+                                <div>
+                                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                                    Kicker
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={block.kicker || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        kicker: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                                    Título da Seção
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={block.title || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        title: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-stone-300 p-2 text-xs font-bold"
+                                  />
+                                </div>
+                              </div>
+
+                              <div>
+                                <div className="flex items-center justify-between mb-2">
+                                  <label className="text-xs font-bold text-stone-700">
+                                    Métricas Numéricas ({block.items.length})
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const newStat: StatItemData = {
+                                        id: newItemId("stat"),
+                                        number: "0",
+                                        label: "Novo indicador",
+                                        description: "",
+                                      };
+                                      updateBlock(block.id, {
+                                        items: [...block.items, newStat],
+                                      });
+                                    }}
+                                    className="text-xs font-extrabold text-orange-700 hover:text-orange-800"
                                   >
-                                    <input
-                                      type="text"
-                                      placeholder="Número (50+)"
-                                      value={stat.number}
-                                      onChange={(e) => {
-                                        const copy = [...block.items];
-                                        copy[idx].number = e.target.value;
-                                        updateBlock(block.id, { items: copy });
-                                      }}
-                                      className="rounded-lg border border-stone-300 p-1.5 text-xs font-extrabold"
-                                    />
-                                    <input
-                                      type="text"
-                                      placeholder="Rótulo (Crianças)"
-                                      value={stat.label}
-                                      onChange={(e) => {
-                                        const copy = [...block.items];
-                                        copy[idx].label = e.target.value;
-                                        updateBlock(block.id, { items: copy });
-                                      }}
-                                      className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
-                                    />
-                                    <input
-                                      type="text"
-                                      placeholder="Detalhe (por mês)"
-                                      value={stat.description || ""}
-                                      onChange={(e) => {
-                                        const copy = [...block.items];
-                                        copy[idx].description = e.target.value;
-                                        updateBlock(block.id, { items: copy });
-                                      }}
-                                      className="rounded-lg border border-stone-300 p-1.5 text-xs"
-                                    />
-                                  </div>
-                                ))}
+                                    + Adicionar Número
+                                  </button>
+                                </div>
+                                <div className="space-y-2">
+                                  {block.items.map((stat, idx) => (
+                                    <div
+                                      key={stat.id}
+                                      className="p-2.5 bg-stone-50 rounded-xl grid sm:grid-cols-4 gap-2 items-center"
+                                    >
+                                      <input
+                                        type="text"
+                                        placeholder="Número (50+)"
+                                        value={stat.number}
+                                        onChange={(e) =>
+                                          updateBlock(block.id, {
+                                            items: replaceAt(block.items, idx, {
+                                              number: e.target.value,
+                                            }),
+                                          })
+                                        }
+                                        className="rounded-lg border border-stone-300 p-1.5 text-xs font-extrabold"
+                                      />
+                                      <input
+                                        type="text"
+                                        placeholder="Rótulo (Crianças)"
+                                        value={stat.label}
+                                        onChange={(e) =>
+                                          updateBlock(block.id, {
+                                            items: replaceAt(block.items, idx, {
+                                              label: e.target.value,
+                                            }),
+                                          })
+                                        }
+                                        className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
+                                      />
+                                      <input
+                                        type="text"
+                                        placeholder="Detalhe (por mês)"
+                                        value={stat.description || ""}
+                                        onChange={(e) =>
+                                          updateBlock(block.id, {
+                                            items: replaceAt(block.items, idx, {
+                                              description: e.target.value,
+                                            }),
+                                          })
+                                        }
+                                        className="rounded-lg border border-stone-300 p-1.5 text-xs"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateBlock(block.id, {
+                                            items: removeAt(block.items, idx),
+                                          })
+                                        }
+                                        className="text-xs text-red-600 font-bold hover:underline"
+                                      >
+                                        Remover
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
                             </div>
                           )}
 
                           {block.type === "contact" && (
-                            <div className="space-y-3">
+                            <div className="space-y-4">
                               <div className="grid sm:grid-cols-2 gap-3">
+                                <div>
+                                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                                    Kicker
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={block.kicker || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        kicker: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                                  />
+                                </div>
                                 <div>
                                   <label className="block text-xs font-bold text-stone-700 mb-1">
                                     Título
@@ -1564,9 +2046,41 @@ export function ActionMissionBuilder({
                                     className="w-full rounded-xl border border-stone-300 p-2 text-xs font-bold"
                                   />
                                 </div>
+                              </div>
+                              <div>
+                                <label className="block text-xs font-bold text-stone-700 mb-1">
+                                  Descrição
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={block.description || ""}
+                                  onChange={(e) =>
+                                    updateBlock(block.id, {
+                                      description: e.target.value,
+                                    })
+                                  }
+                                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                                />
+                              </div>
+                              <div className="grid sm:grid-cols-2 gap-3">
                                 <div>
                                   <label className="block text-xs font-bold text-stone-700 mb-1">
-                                    Instagram
+                                    Endereço
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={block.address || ""}
+                                    onChange={(e) =>
+                                      updateBlock(block.id, {
+                                        address: e.target.value,
+                                      })
+                                    }
+                                    className="w-full rounded-xl border border-stone-300 p-2 text-xs"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-bold text-stone-700 mb-1">
+                                    Instagram (link completo)
                                   </label>
                                   <input
                                     type="text"
@@ -1580,20 +2094,109 @@ export function ActionMissionBuilder({
                                   />
                                 </div>
                               </div>
+
                               <div>
-                                <label className="block text-xs font-bold text-stone-700 mb-1">
-                                  Endereço
-                                </label>
-                                <input
-                                  type="text"
-                                  value={block.address || ""}
-                                  onChange={(e) =>
-                                    updateBlock(block.id, {
-                                      address: e.target.value,
-                                    })
-                                  }
-                                  className="w-full rounded-xl border border-stone-300 p-2 text-xs"
-                                />
+                                <div className="flex items-center justify-between mb-2">
+                                  <label className="text-xs font-bold text-stone-700">
+                                    Botões de Link ({(block.links || []).length})
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const newLink: ContactLinkData = {
+                                        id: newItemId("lk"),
+                                        label: "Novo link",
+                                        url: "https://",
+                                        style: "secondary",
+                                      };
+                                      updateBlock(block.id, {
+                                        links: [...(block.links || []), newLink],
+                                      });
+                                    }}
+                                    className="text-xs font-extrabold text-orange-700 hover:text-orange-800"
+                                  >
+                                    + Adicionar Link
+                                  </button>
+                                </div>
+                                <div className="space-y-2">
+                                  {(block.links || []).map((link, idx) => (
+                                    <div
+                                      key={link.id}
+                                      className="p-2.5 bg-stone-50 rounded-xl grid sm:grid-cols-4 gap-2 items-center"
+                                    >
+                                      <input
+                                        type="text"
+                                        placeholder="Texto do botão"
+                                        value={link.label}
+                                        onChange={(e) =>
+                                          updateBlock(block.id, {
+                                            links: replaceAt(
+                                              block.links || [],
+                                              idx,
+                                              { label: e.target.value }
+                                            ),
+                                          })
+                                        }
+                                        className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
+                                      />
+                                      <input
+                                        type="text"
+                                        placeholder="https://..."
+                                        value={link.url}
+                                        onChange={(e) =>
+                                          updateBlock(block.id, {
+                                            links: replaceAt(
+                                              block.links || [],
+                                              idx,
+                                              { url: e.target.value }
+                                            ),
+                                          })
+                                        }
+                                        className="rounded-lg border border-stone-300 p-1.5 text-xs font-mono"
+                                      />
+                                      <select
+                                        value={link.style}
+                                        onChange={(e) =>
+                                          updateBlock(block.id, {
+                                            links: replaceAt(
+                                              block.links || [],
+                                              idx,
+                                              {
+                                                style: e.target
+                                                  .value as ContactLinkData["style"],
+                                              }
+                                            ),
+                                          })
+                                        }
+                                        className="rounded-lg border border-stone-300 p-1.5 text-xs font-bold"
+                                      >
+                                        <option value="primary">
+                                          Botão laranja
+                                        </option>
+                                        <option value="secondary">
+                                          Botão contornado
+                                        </option>
+                                        <option value="link">
+                                          Link simples
+                                        </option>
+                                      </select>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          updateBlock(block.id, {
+                                            links: removeAt(
+                                              block.links || [],
+                                              idx
+                                            ),
+                                          })
+                                        }
+                                        className="text-xs text-red-600 font-bold hover:underline"
+                                      >
+                                        Remover
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
                             </div>
                           )}
@@ -1609,7 +2212,21 @@ export function ActionMissionBuilder({
                 <span className="block text-xs font-extrabold uppercase tracking-wider text-stone-600 mb-3">
                   + Adicionar Bloco à Página
                 </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleAddBlock("hero")}
+                    className="p-3 rounded-xl border border-stone-200 bg-white hover:border-orange-300 hover:bg-orange-50 text-left transition cursor-pointer"
+                  >
+                    <i className="fa-solid fa-flag text-orange-600 mr-1.5" />
+                    <strong className="block text-xs text-stone-900 mt-1">
+                      Hero Principal
+                    </strong>
+                    <span className="block text-[10px] text-stone-500">
+                      Entra no topo
+                    </span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => handleAddBlock("image_text")}
