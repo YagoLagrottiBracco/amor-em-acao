@@ -8,6 +8,10 @@ import React, {
   useCallback,
 } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+/** Hash that opens the donation modal from any link on the site. */
+export const DONATE_HASH = "#doar";
 
 interface DonateContextValue {
   openDonateModal: (initialAmount?: number, initialProject?: string) => void;
@@ -82,6 +86,55 @@ export function DonateProvider({ children }: { children: React.ReactNode }) {
     setErrorMsg(null);
     document.body.classList.remove("modal-open");
   }, []);
+
+  // Any link pointing to "#doar" (CMS buttons, blog links, "/#doar" from
+  // another page) opens the donation modal instead of scrolling to an anchor.
+  const pathname = usePathname();
+
+  useEffect(() => {
+    const openFromHash = () => {
+      if (window.location.hash !== DONATE_HASH) return;
+      window.history.replaceState(
+        window.history.state,
+        "",
+        window.location.pathname + window.location.search
+      );
+      openDonateModal();
+    };
+
+    const onClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      const anchor = (event.target as Element | null)?.closest?.("a[href]");
+      if (!(anchor instanceof HTMLAnchorElement)) return;
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash !== DONATE_HASH ||
+        url.origin !== window.location.origin ||
+        url.pathname !== window.location.pathname
+      ) {
+        return;
+      }
+      event.preventDefault();
+      openDonateModal();
+    };
+
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      window.removeEventListener("hashchange", openFromHash);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, [pathname, openDonateModal]);
 
   useEffect(() => {
     const onScroll = () => {
